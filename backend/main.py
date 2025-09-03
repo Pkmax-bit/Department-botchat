@@ -1,7 +1,7 @@
 # main.py
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from routers import users, chatflows
+from routers import users, chatflows, feedback, departments, chat_history
 
 app = FastAPI(title="Admin Management API")
 
@@ -17,7 +17,43 @@ app.add_middleware(
 # Thêm các router vào ứng dụng
 app.include_router(users.router, prefix="/api/v1")
 app.include_router(chatflows.router, prefix="/api/v1")
+app.include_router(feedback.router, prefix="/api/v1")
+app.include_router(departments.router, prefix="/api/v1")
+app.include_router(chat_history.router, prefix="/api/v1")
 
 @app.get("/")
 def root():
     return {"message": "Welcome to the Admin API"}
+
+@app.post("/api/v1/create-nhanvien-table")
+def create_nhanvien_table():
+    """
+    Tạo bảng nhanvien nếu chưa tồn tại
+    """
+    try:
+        from supabase_client import supabase
+
+        # Tạo bảng nhanvien
+        create_table_sql = '''
+        CREATE TABLE IF NOT EXISTS public.nhanvien (
+          id SERIAL NOT NULL,
+          username VARCHAR(100) NOT NULL,
+          full_name VARCHAR(150) NOT NULL,
+          email VARCHAR(150) NOT NULL,
+          role_id INTEGER NOT NULL DEFAULT 2,
+          is_active BOOLEAN NULL DEFAULT true,
+          created_at TIMESTAMP WITH TIME ZONE NULL DEFAULT NOW(),
+          updated_at TIMESTAMP WITH TIME ZONE NULL DEFAULT NOW(),
+          supabase_user_id VARCHAR(255) NULL,
+          CONSTRAINT nhanvien_pkey PRIMARY KEY (id),
+          CONSTRAINT nhanvien_email_key UNIQUE (email),
+          CONSTRAINT nhanvien_username_key UNIQUE (username)
+        );
+        '''
+
+        # Thử tạo bảng
+        result = supabase.rpc('exec_sql', {'sql': create_table_sql})
+
+        return {"message": "Nhanvien table created successfully"}
+    except Exception as e:
+        return {"message": f"Error creating table: {str(e)}"}
