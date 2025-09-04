@@ -8,6 +8,10 @@ import hashlib
 from fastapi import UploadFile, File
 import pandas as pd
 import io
+import random
+import string
+import time
+from email_utils import send_verification_code
 
 router = APIRouter(
     prefix="/users",
@@ -19,6 +23,18 @@ router = APIRouter(
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+
+# Models for password reset
+class SendCodeRequest(BaseModel):
+    email: EmailStr
+
+class VerifyCodeRequest(BaseModel):
+    email: EmailStr
+    code: str
+    new_password: str
+
+# In-memory store for verification codes (use database table in production)
+verification_codes = {}
 
 @router.post("/auth/login")
 def login_user(login: LoginRequest):
@@ -165,7 +181,8 @@ def create_new_user(user: UserCreate):
             "email": user.email,
             "full_name": user.full_name,
             "role_id": user.role_id,
-            "is_active": True
+            "is_active": True,
+            "department_id": user.department_id  # Thêm department_id vào user_data
         }
 
         # Hash password cho tất cả users (bao gồm cả User/Manager)
@@ -187,21 +204,59 @@ def create_new_user(user: UserCreate):
         raise HTTPException(status_code=400, detail=str(e))
 
 @router.get("/")
-def list_all_users(department_id: int = None):
+def list_all_users(department_id: int = None, search: str = None):
     """
-    Lấy danh sách tất cả nhân viên từ bảng users, có thể filter theo department
+    Lấy danh sách tất cả nhân viên từ bảng users, có thể filter theo department và search theo tên hoặc email
     """
     try:
-        query = supabase.table('users').select('''
-            *,
-            departments!users_department_id_fkey(name, description)
-        ''').order('id')
+        # Lấy danh sách users với filter từ database
+        users_query = supabase.table('users').select('*').order('id')
 
+        # Áp dụng department filter
         if department_id:
-            query = query.eq('department_id', department_id)
+            users_query = users_query.eq('department_id', department_id)
 
-        result = query.execute()
-        return {"users": result.data}
+        # Áp dụng search filter
+        if search and search.strip():
+            search_term = search.strip()
+            # Lấy tất cả users và filter trong Python để tránh vấn đề với Supabase client
+            all_users_query = supabase.table('users').select('*').order('id')
+            if department_id:
+                all_users_query = all_users_query.eq('department_id', department_id)
+            all_users_result = all_users_query.execute()
+
+            # Filter trong Python
+            filtered_users = []
+            if all_users_result.data:
+                for user in all_users_result.data:
+                    if (search_term.lower() in (user.get('full_name') or '').lower() or
+                        search_term.lower() in (user.get('username') or '').lower() or
+                        search_term.lower() in (user.get('email') or '').lower()):
+                        filtered_users.append(user)
+
+            users_result = type('Result', (), {'data': filtered_users})()
+        else:
+            # Query bình thường nếu không có search
+            users_result = users_query.execute()
+
+        # Lấy danh sách departments để map
+        dept_result = supabase.table('departments').select('id, name, description').execute()
+        dept_map = {dept['id']: dept for dept in dept_result.data}
+
+        # Transform dữ liệu để thêm thông tin department
+        users = []
+        for user in users_result.data:
+            user_dict = dict(user)
+            dept_id = user_dict.get('department_id')
+
+            if dept_id and dept_id in dept_map:
+                user_dict['departments'] = dept_map[dept_id]
+            else:
+                user_dict['departments'] = None
+
+            users.append(user_dict)
+
+        return {"users": users}
     except Exception as e:
         print(f"Error fetching users: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -348,6 +403,89 @@ def get_activity_logs_test():
             "message": "Database connection failed"
         }
 
+@router.post("/password-reset/send-code")
+def send_password_reset_code(request: SendCodeRequest):
+    """
+    Send verification code to user's email for password reset
+    """
+    try:
+        if not SUPABASE_AVAILABLE or supabase is None:
+            raise HTTPException(status_code=503, detail="Database service unavailable")
+
+        # Check if user exists
+        result = supabase.table('users').select('*').eq('email', request.email).execute()
+
+        if not result.data or len(result.data) == 0:
+            raise HTTPException(status_code=404, detail="Email không tồn tại")
+
+        # Generate 6-digit code
+        code = ''.join(random.choices(string.digits, k=6))
+
+        # Store code with timestamp (expires in 10 minutes)
+        verification_codes[request.email] = {
+            'code': code,
+            'timestamp': time.time(),
+            'expires': time.time() + 600  # 10 minutes
+        }
+
+        # Send email
+        if send_verification_code(request.email, code):
+            return {
+                "message": "Mã xác thực đã được gửi đến email của bạn",
+                "expires_in": "10 phút"
+            }
+        else:
+            raise HTTPException(status_code=500, detail="Không thể gửi email")
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"Error sending verification code: {str(e)}")
+        raise HTTPException(status_code=500, detail="Lỗi server")
+
+@router.post("/password-reset/verify")
+def verify_code_and_reset_password(request: VerifyCodeRequest):
+    """
+    Verify code and update password
+    """
+    try:
+        if not SUPABASE_AVAILABLE or supabase is None:
+            raise HTTPException(status_code=503, detail="Database service unavailable")
+
+        # Check if code exists and is valid
+        if request.email not in verification_codes:
+            raise HTTPException(status_code=400, detail="Mã xác thực không hợp lệ")
+
+        stored_data = verification_codes[request.email]
+
+        if time.time() > stored_data['expires']:
+            del verification_codes[request.email]
+            raise HTTPException(status_code=400, detail="Mã xác thực đã hết hạn")
+
+        if stored_data['code'] != request.code:
+            raise HTTPException(status_code=400, detail="Mã xác thực không đúng")
+
+        # Update password
+        hashed_password = hashlib.sha256(request.new_password.encode()).hexdigest()
+
+        result = supabase.table('users').update({
+            'hashed_password': hashed_password
+        }).eq('email', request.email).execute()
+
+        if not result.data:
+            raise HTTPException(status_code=404, detail="Không thể cập nhật mật khẩu")
+
+        # Remove used code
+        del verification_codes[request.email]
+
+        return {"message": "Mật khẩu đã được cập nhật thành công"}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"Error verifying code: {str(e)}")
+        raise HTTPException(status_code=500, detail="Lỗi server")
+
 @router.post("/bulk-upload")
 def bulk_upload_users(file: UploadFile = File(...)):
     """
@@ -413,6 +551,7 @@ def bulk_upload_users(file: UploadFile = File(...)):
         
         return {
             "message": f"Tạo thành công {len(created_users)} nhân viên",
+            "created_count": len(created_users),
             "created_users": created_users,
             "errors": errors
         }
