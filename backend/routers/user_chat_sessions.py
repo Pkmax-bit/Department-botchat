@@ -1,15 +1,9 @@
 # routers/user_chat_sessions.py
 from fastapi import APIRouter, HTTPException
 from typing import Optional
-import supabase_client
-import models
+from supabase_client import supabase
+from models import UserChatSessionCreate, UserChatSessionUpdate, UserChatSessionResponse
 from datetime import datetime
-
-# Import the specific objects we need
-supabase = supabase_client.supabase
-UserChatSessionCreate = models.UserChatSessionCreate
-UserChatSessionUpdate = models.UserChatSessionUpdate
-UserChatSessionResponse = models.UserChatSessionResponse
 
 router = APIRouter(
     prefix="/user-chat-sessions",
@@ -17,7 +11,11 @@ router = APIRouter(
 )
 
 @router.post("/initialize-session")
-def initialize_user_session(session_data: UserChatSessionCreate):
+def initialize_user_session(
+    user_id: int,
+    chatflow_id: int,
+    conversation_id: Optional[str] = None
+):
     """
     Khởi tạo session cho user khi lần đầu truy cập chatbot
 
@@ -28,7 +26,9 @@ def initialize_user_session(session_data: UserChatSessionCreate):
     4. Nếu có conversation_id -> cập nhật conversation_id
 
     Parameters:
-    - session_data: UserChatSessionCreate object chứa user_id, chatflow_id, conversation_id (optional)
+    - user_id: ID của user
+    - chatflow_id: ID của chatflow/bot
+    - conversation_id: (Optional) Conversation ID từ Dify
 
     Returns:
     - message: Thông báo kết quả
@@ -36,10 +36,6 @@ def initialize_user_session(session_data: UserChatSessionCreate):
     - created: True nếu tạo mới, False nếu cập nhật
     """
     try:
-        user_id = session_data.user_id
-        chatflow_id = session_data.chatflow_id
-        conversation_id = session_data.conversation_id
-
         # Kiểm tra xem session đã tồn tại chưa
         existing = supabase.table('user_chat_sessions').select('*').eq('user_id', user_id).eq('chatflow_id', chatflow_id).execute()
 
@@ -65,13 +61,13 @@ def initialize_user_session(session_data: UserChatSessionCreate):
             }
         else:
             # Tạo session mới
-            session_data_dict = {
+            session_data = {
                 'user_id': user_id,
                 'chatflow_id': chatflow_id,
                 'last_accessed': current_time,
                 'created_at': current_time,
                 'updated_at': current_time,
-                'session_data': session_data.session_data or {
+                'session_data': {
                     'initialized_at': current_time,
                     'device_info': 'web_browser',
                     'first_access': True
@@ -79,9 +75,9 @@ def initialize_user_session(session_data: UserChatSessionCreate):
             }
 
             if conversation_id is not None:
-                session_data_dict['conversation_id'] = conversation_id
+                session_data['conversation_id'] = conversation_id
 
-            result = supabase.table('user_chat_sessions').insert(session_data_dict).execute()
+            result = supabase.table('user_chat_sessions').insert(session_data).execute()
 
             print(f"New session created for user {user_id}, chatflow {chatflow_id}")
             return {
@@ -125,19 +121,12 @@ def get_user_sessions(user_id: int):
     Lấy tất cả sessions chat của một user
     """
     try:
-        # Try different ordering approaches
+        # Try descending order first, fall back to ascending if it fails
         try:
-            # First try ordering by last_accessed desc
             result = supabase.table('user_chat_sessions').select('*').eq('user_id', user_id).order('last_accessed', desc=True).execute()
-        except Exception as order_error:
-            print(f"Descending order failed: {str(order_error)}")
-            try:
-                # Try ascending order
-                result = supabase.table('user_chat_sessions').select('*').eq('user_id', user_id).order('last_accessed').execute()
-            except Exception as asc_error:
-                print(f"Ascending order also failed: {str(asc_error)}")
-                # Fall back to no ordering
-                result = supabase.table('user_chat_sessions').select('*').eq('user_id', user_id).execute()
+        except:
+            # Fall back to ascending order
+            result = supabase.table('user_chat_sessions').select('*').eq('user_id', user_id).order('last_accessed').execute()
 
         return result.data or []
 

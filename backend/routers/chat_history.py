@@ -1,15 +1,9 @@
 # routers/chat_history.py
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-import supabase_client
-import models
-import dependencies
-
-# Import the specific objects we need
-supabase = supabase_client.supabase
-ChatHistoryCreate = models.ChatHistoryCreate
-ChatHistoryResponse = models.ChatHistoryResponse
-get_current_admin_user = dependencies.get_current_admin_user
+from supabase_client import supabase
+from models import ChatHistoryCreate, ChatHistoryResponse
+from dependencies import get_current_admin_user
 
 router = APIRouter(
     prefix="/chat-history",
@@ -258,7 +252,7 @@ def sync_dify_messages(
         # Temporarily disable Dify API call for testing
         print(f"Received request: conversation_id={request.conversation_id}, user_id={request.user_id}, chatflow_name={request.chatflow_name}")
         
-        # from ..dify_api_service import dify_service
+        # from dify_api_service import dify_service
         # success = dify_service.sync_messages_to_database(request.conversation_id, request.user_id, request.chatflow_name)
         
         success = True  # Mock success for testing

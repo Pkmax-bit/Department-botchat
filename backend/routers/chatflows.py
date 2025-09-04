@@ -1,14 +1,8 @@
 # routers/chatflows.py
 from fastapi import APIRouter, HTTPException, Depends
-import supabase_client
-import models
-import dependencies
-
-# Import the specific objects we need
-supabase = supabase_client.supabase
-ChatflowCreate = models.ChatflowCreate
-ChatflowUpdate = models.ChatflowUpdate
-get_current_admin_user = dependencies.get_current_admin_user
+from supabase_client import supabase
+from models import ChatflowCreate, ChatflowUpdate
+from dependencies import get_current_admin_user
 
 router = APIRouter(
     prefix="/chatflows",

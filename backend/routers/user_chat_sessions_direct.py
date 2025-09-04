@@ -151,6 +151,7 @@ def create_or_update_session_direct(session: UserChatSessionCreate):
 def get_user_chatflow_session_direct(user_id: int, chatflow_id: int):
     """
     Lấy session chat của user với một chatflow cụ thể (direct DB connection)
+    Tự động đồng bộ conversation_id từ Dify nếu chưa có
     """
     conn = None
     try:
@@ -165,18 +166,54 @@ def get_user_chatflow_session_direct(user_id: int, chatflow_id: int):
 
         result = cursor.fetchone()
 
-        if not result:
-            raise HTTPException(status_code=404, detail="Session not found")
-
-        # Cập nhật last_accessed
         now = datetime.now()
-        cursor.execute("""
-            UPDATE user_chat_sessions
-            SET last_accessed = %s, updated_at = %s
-            WHERE user_id = %s AND chatflow_id = %s
-        """, (now, now, user_id, chatflow_id))
 
-        conn.commit()
+        if result:
+            # Kiểm tra xem có conversation_id không
+            if not result.get('conversation_id'):
+                # Tự động đồng bộ từ Dify
+                from dify_api_service import dify_service
+                conversation_id = dify_service.get_or_create_conversation_id(user_id, chatflow_id)
+
+                if conversation_id:
+                    # Cập nhật conversation_id
+                    cursor.execute("""
+                        UPDATE user_chat_sessions
+                        SET conversation_id = %s, updated_at = %s, last_accessed = %s
+                        WHERE user_id = %s AND chatflow_id = %s
+                        RETURNING *
+                    """, (conversation_id, now, now, user_id, chatflow_id))
+
+                    result = cursor.fetchone()
+                    conn.commit()
+                    print(f"Auto-synced conversation_id: {conversation_id} for user {user_id}, chatflow {chatflow_id}")
+
+            # Cập nhật last_accessed
+            cursor.execute("""
+                UPDATE user_chat_sessions
+                SET last_accessed = %s, updated_at = %s
+                WHERE user_id = %s AND chatflow_id = %s
+            """, (now, now, user_id, chatflow_id))
+
+            conn.commit()
+        else:
+            # Nếu không có session, thử tạo mới với conversation_id từ Dify
+            from dify_api_service import dify_service
+            conversation_id = dify_service.get_or_create_conversation_id(user_id, chatflow_id)
+
+            if conversation_id:
+                # Tạo session mới
+                cursor.execute("""
+                    INSERT INTO user_chat_sessions (user_id, chatflow_id, conversation_id, last_accessed, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    RETURNING *
+                """, (user_id, chatflow_id, conversation_id, now, now, now))
+
+                result = cursor.fetchone()
+                conn.commit()
+                print(f"Auto-created session with conversation_id: {conversation_id} for user {user_id}, chatflow {chatflow_id}")
+            else:
+                raise HTTPException(status_code=404, detail="Session not found and no conversation available in Dify")
 
         # Convert to response format
         response_data = dict(result)
@@ -336,3 +373,89 @@ def delete_session_direct(user_id: int, chatflow_id: int):
     finally:
         if conn:
             conn.close()
+
+@router.post("/sync-conversation/{user_id}/{chatflow_id}")
+def sync_conversation_id(user_id: int, chatflow_id: int):
+    """
+    Đồng bộ conversation_id từ Dify cho user và chatflow cụ thể
+    """
+    try:
+        from dify_api_service import dify_service
+
+        # Lấy conversation_id từ Dify
+        conversation_id = dify_service.get_or_create_conversation_id(user_id, chatflow_id)
+
+        if conversation_id:
+            # Cập nhật hoặc tạo session trong database
+            session_data = UserChatSessionCreate(
+                user_id=user_id,
+                chatflow_id=chatflow_id,
+                conversation_id=conversation_id,
+                session_data={"synced_from_dify": True, "sync_time": datetime.now().isoformat()}
+            )
+
+            result = create_or_update_session_direct(session_data)
+            return {
+                "message": "Conversation ID synced successfully",
+                "conversation_id": conversation_id,
+                "session": result
+            }
+        else:
+            return {"message": "No conversation found in Dify", "conversation_id": None}
+
+    except Exception as e:
+        print(f"Error syncing conversation: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/sync-all/{user_id}")
+def sync_all_conversations(user_id: int):
+    """
+    Đồng bộ tất cả conversation_id từ Dify cho một user
+    """
+    try:
+        from dify_api_service import dify_service
+        from supabase_client import supabase
+
+        # Lấy tất cả chatflows của user
+        chatflows_result = supabase.table('chatflows').select('id, name').execute()
+
+        if not chatflows_result.data:
+            return {"message": "No chatflows found", "synced_sessions": []}
+
+        synced_sessions = []
+
+        for chatflow in chatflows_result.data:
+            chatflow_id = chatflow['id']
+            chatflow_name = chatflow['name']
+
+            # Sync conversation cho từng chatflow
+            conversation_id = dify_service.get_or_create_conversation_id(user_id, chatflow_id)
+
+            if conversation_id:
+                session_data = UserChatSessionCreate(
+                    user_id=user_id,
+                    chatflow_id=chatflow_id,
+                    conversation_id=conversation_id,
+                    session_data={
+                        "synced_from_dify": True,
+                        "sync_time": datetime.now().isoformat(),
+                        "chatflow_name": chatflow_name
+                    }
+                )
+
+                result = create_or_update_session_direct(session_data)
+                synced_sessions.append({
+                    "chatflow_id": chatflow_id,
+                    "chatflow_name": chatflow_name,
+                    "conversation_id": conversation_id,
+                    "session_id": result.id if hasattr(result, 'id') else result.get('id')
+                })
+
+        return {
+            "message": f"Synced {len(synced_sessions)} conversations",
+            "synced_sessions": synced_sessions
+        }
+
+    except Exception as e:
+        print(f"Error syncing all conversations: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))

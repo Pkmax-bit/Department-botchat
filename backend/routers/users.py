@@ -1,19 +1,13 @@
 # routers/users.py
 from fastapi import APIRouter, HTTPException, Depends
-import supabase_client
-import models
-import dependencies
+from supabase_client import supabase, SUPABASE_AVAILABLE
+from models import UserCreate, ActivityLogCreate
+from dependencies import get_current_admin_user
 from pydantic import BaseModel, EmailStr
 import hashlib
 from fastapi import UploadFile, File
 import pandas as pd
 import io
-
-# Import the specific objects we need
-supabase = supabase_client.supabase
-UserCreate = models.UserCreate
-ActivityLogCreate = models.ActivityLogCreate
-get_current_admin_user = dependencies.get_current_admin_user
 
 router = APIRouter(
     prefix="/users",
@@ -33,6 +27,9 @@ def login_user(login: LoginRequest):
     """
     try:
         print(f"Login attempt for: {login.email}")
+
+        if not SUPABASE_AVAILABLE or supabase is None:
+            raise HTTPException(status_code=503, detail="Database service unavailable")
 
         # Tìm user trong bảng users
         result = supabase.table('users').select('*').eq('email', login.email).execute()

@@ -1,16 +1,9 @@
 # routers/feedback.py
 from fastapi import APIRouter, HTTPException, Depends
-import supabase_client
-import models
-import dependencies
+from supabase_client import supabase
+from models import FeedbackCreate, FeedbackResponse
+from dependencies import get_current_user, get_current_user_optional
 from typing import Optional
-
-# Import the specific objects we need
-supabase = supabase_client.supabase
-FeedbackCreate = models.FeedbackCreate
-FeedbackResponse = models.FeedbackResponse
-get_current_user = dependencies.get_current_user
-get_current_user_optional = dependencies.get_current_user_optional
 
 router = APIRouter(
     prefix="/feedback",
