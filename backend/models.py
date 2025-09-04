@@ -9,6 +9,7 @@ class UserCreate(BaseModel):
     password: str
     full_name: str
     role_id: int = 2
+    department_id: Optional[int] = None
 
 # Model cho bảng users (database)
 class UserResponse(BaseModel):
@@ -25,16 +26,14 @@ class UserResponse(BaseModel):
 # Model cho Activity Log
 class ActivityLogCreate(BaseModel):
     user_id: int
-    chatflow_id: int = 0  # 0 for login/logout activities
-    action_type: str = "access"  # "login", "logout", "access"
-    online_status: Optional[bool] = None  # True for login, False for logout, None for access
+    chatflow_id: Optional[int] = None  # None for login/logout activities, specific id for chatflow access
+    online: Optional[bool] = None  # True for login, False for logout, None for access
 
 class ActivityLogResponse(BaseModel):
     id: int
     user_id: int
     chatflow_id: int
-    action_type: str
-    online_status: Optional[bool]
+    online: Optional[bool]
     access_time: Optional[str]
 
 # Model cho Chatflow
@@ -111,6 +110,7 @@ class ChatHistoryCreate(BaseModel):
     bot_response: str
     user_id: Optional[int] = None
     session_id: Optional[str] = None
+    conversation_id: Optional[str] = None
 
 class ChatHistoryResponse(BaseModel):
     id: int
@@ -120,3 +120,25 @@ class ChatHistoryResponse(BaseModel):
     user_id: Optional[int]
     session_id: Optional[str]
     timestamp: Optional[str]
+
+# Model cho User Chat Sessions
+class UserChatSessionCreate(BaseModel):
+    user_id: int
+    chatflow_id: int
+    conversation_id: Optional[str] = None
+    session_data: Optional[dict] = None
+
+class UserChatSessionUpdate(BaseModel):
+    conversation_id: Optional[str] = None
+    session_data: Optional[dict] = None
+    last_accessed: Optional[str] = None
+
+class UserChatSessionResponse(BaseModel):
+    id: int
+    user_id: int
+    chatflow_id: int
+    conversation_id: Optional[str]
+    session_data: Optional[dict]
+    last_accessed: Optional[str]
+    created_at: Optional[str]
+    updated_at: Optional[str]

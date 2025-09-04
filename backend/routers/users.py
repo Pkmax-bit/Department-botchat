@@ -1,10 +1,19 @@
 # routers/users.py
 from fastapi import APIRouter, HTTPException, Depends
-from supabase_client import supabase
-from models import UserCreate, ActivityLogCreate
-from dependencies import get_current_admin_user
+import supabase_client
+import models
+import dependencies
 from pydantic import BaseModel, EmailStr
 import hashlib
+from fastapi import UploadFile, File
+import pandas as pd
+import io
+
+# Import the specific objects we need
+supabase = supabase_client.supabase
+UserCreate = models.UserCreate
+ActivityLogCreate = models.ActivityLogCreate
+get_current_admin_user = dependencies.get_current_admin_user
 
 router = APIRouter(
     prefix="/users",
@@ -45,29 +54,29 @@ def login_user(login: LoginRequest):
 
         print(f"Login successful for {login.email} with role {role_name}")
 
-        # Log activity khi đăng nhập với online_status = true
+        # Log activity khi đăng nhập với online = true
         try:
             # Sử dụng raw SQL để tránh vấn đề schema cache
             activity_data = {
                 "user_id": user['id'],
-                "chatflow_id": 0,  # 0 for login activity
-                "action_type": "login",
-                "online_status": True
+                "chatflow_id": None,  # None for login activity (no specific chatflow)
+                "online": True
             }
 
             # Thử insert bằng RPC trước
             try:
                 supabase.rpc('exec_sql', {
                     'sql': f'''
-                    INSERT INTO activity_logs (user_id, chatflow_id, action_type, online_status)
-                    VALUES ({activity_data['user_id']}, {activity_data['chatflow_id']}, '{activity_data['action_type']}', {activity_data['online_status']})
+                    INSERT INTO activity_logs (user_id, chatflow_id, online)
+                    VALUES ({activity_data['user_id']}, NULL, {activity_data['online']})
                     '''
                 })
             except:
-                # Fallback: sử dụng table API với chỉ các trường cũ
+                # Fallback: sử dụng table API
                 supabase.table('activity_logs').insert({
                     "user_id": user['id'],
-                    "chatflow_id": 0
+                    "chatflow_id": None,
+                    "online": True
                 }).execute()
 
             print(f"Login activity logged for user {user['id']}")
@@ -93,7 +102,7 @@ def login_user(login: LoginRequest):
         print(f"Login error: {str(e)}")
         raise HTTPException(status_code=500, detail="Lỗi server")
 
-@router.post("/auth/logout")
+@router.post("/auth/logout/{user_id}")
 def logout_user(user_id: int):
     """
     Đăng xuất user và cập nhật trạng thái online
@@ -101,18 +110,19 @@ def logout_user(user_id: int):
     try:
         print(f"Logout for user_id: {user_id}")
 
-        # Log activity khi đăng xuất với online_status = false
+        # Log activity khi đăng xuất với online = false
         try:
             sql = f'''
-            INSERT INTO activity_logs (user_id, chatflow_id, action_type, online_status)
-            VALUES ({user_id}, 0, 'logout', false)
+            INSERT INTO activity_logs (user_id, chatflow_id, online)
+            VALUES ({user_id}, NULL, false)
             '''
             supabase.rpc('exec_sql', {'sql': sql})
         except:
-            # Fallback: sử dụng table API với chỉ các trường cũ
+            # Fallback: sử dụng table API
             supabase.table('activity_logs').insert({
                 "user_id": user_id,
-                "chatflow_id": 0
+                "chatflow_id": None,
+                "online": False
             }).execute()
         print(f"Logout activity logged for user {user_id}")
 
@@ -248,21 +258,14 @@ def log_user_activity(activity: ActivityLogCreate):
     Ghi log hoạt động của user khi truy cập chatflow.
     """
     try:
-        print(f"Logging activity: user_id={activity.user_id}, chatflow_id={activity.chatflow_id}, action={activity.action_type}")
+        print(f"Logging activity: user_id={activity.user_id}, chatflow_id={activity.chatflow_id}, online={activity.online}")
 
-        # Sử dụng raw SQL để tránh vấn đề schema cache
-        try:
-            sql = f'''
-            INSERT INTO activity_logs (user_id, chatflow_id, action_type, online_status)
-            VALUES ({activity.user_id}, {activity.chatflow_id}, '{activity.action_type}', {activity.online_status if activity.online_status is not None else 'NULL'})
-            '''
-            supabase.rpc('exec_sql', {'sql': sql})
-        except:
-            # Fallback: sử dụng table API với chỉ các trường cũ
-            supabase.table('activity_logs').insert({
-                "user_id": activity.user_id,
-                "chatflow_id": activity.chatflow_id
-            }).execute()
+        # Sử dụng table API thay vì raw SQL để tránh vấn đề formatting
+        result = supabase.table('activity_logs').insert({
+            "user_id": activity.user_id,
+            "chatflow_id": activity.chatflow_id,
+            "online": activity.online
+        }).execute()
 
         print(f"Activity logged: {activity.dict()}")
 
@@ -296,14 +299,127 @@ def get_activity_logs_test():
     Lấy danh sách activity logs với thông tin user và chatflow (không cần authentication).
     """
     try:
-        # Join với bảng users và chatflows để lấy thông tin chi tiết
-        result = supabase.table('activity_logs').select('''
-            *,
-            users!fk_user(username, full_name, email),
-            chatflows!fk_chatflow(name)
-        ''').order('access_time', desc=True).execute()
+        # Test database connection trước
+        test_result = supabase.table('users').select('count').limit(1).execute()
+        print(f"Database connection test: {test_result}")
 
-        return {"activity_logs": result.data}
+        # Thử query activity logs với fallback
+        try:
+            result = supabase.table('activity_logs').select('*').order('access_time', desc=True).limit(10).execute()
+            return {
+                "message": "Activity logs retrieved successfully",
+                "activity_logs": result.data,
+                "count": len(result.data) if result.data else 0
+            }
+        except Exception as table_error:
+            print(f"Table activity_logs not found: {table_error}")
+
+            # Thử tạo activity log mẫu để test
+            try:
+                # Insert một activity log mẫu
+                sample_activity = {
+                    "user_id": 1,
+                    "chatflow_id": 0,
+                    "online": True
+                }
+
+                # Thử insert trực tiếp
+                insert_result = supabase.table('activity_logs').insert(sample_activity).execute()
+                print(f"Sample activity inserted: {insert_result}")
+
+                # Query lại
+                result = supabase.table('activity_logs').select('*').order('access_time', desc=True).limit(10).execute()
+                return {
+                    "message": "Activity logs table exists and working",
+                    "activity_logs": result.data,
+                    "count": len(result.data) if result.data else 0,
+                    "sample_inserted": True
+                }
+
+            except Exception as insert_error:
+                print(f"Failed to insert sample activity: {insert_error}")
+                return {
+                    "error": f"Table may not exist: {str(table_error)}",
+                    "insert_error": str(insert_error),
+                    "message": "Activity logs functionality needs table creation"
+                }
+
     except Exception as e:
-        print(f"Error fetching activity logs: {str(e)}")
+        print(f"Database connection error: {str(e)}")
+        return {
+            "error": str(e),
+            "message": "Database connection failed"
+        }
+
+@router.post("/bulk-upload")
+def bulk_upload_users(file: UploadFile = File(...)):
+    """
+    Upload file Excel hoặc CSV để tạo nhân viên hàng loạt.
+    File phải có các cột: username, email, password, full_name, department
+    """
+    try:
+        # Đọc file
+        contents = file.file.read()
+        
+        # Xác định loại file và đọc
+        if file.filename.endswith('.csv'):
+            df = pd.read_csv(io.StringIO(contents.decode('utf-8')))
+        elif file.filename.endswith(('.xlsx', '.xls')):
+            df = pd.read_excel(io.BytesIO(contents))
+        else:
+            raise HTTPException(status_code=400, detail="Chỉ hỗ trợ file CSV hoặc Excel")
+        
+        # Kiểm tra các cột bắt buộc
+        required_columns = ['username', 'email', 'password', 'full_name', 'department']
+        missing_columns = [col for col in required_columns if col not in df.columns]
+        if missing_columns:
+            raise HTTPException(status_code=400, detail=f"Thiếu các cột: {', '.join(missing_columns)}")
+        
+        # Lấy danh sách departments để map tên thành id
+        dept_result = supabase.table('departments').select('id, name').execute()
+        dept_map = {dept['name'].lower(): dept['id'] for dept in dept_result.data}
+        
+        created_users = []
+        errors = []
+        
+        for index, row in df.iterrows():
+            try:
+                # Map department name to id
+                dept_name = str(row['department']).strip().lower()
+                department_id = dept_map.get(dept_name)
+                
+                if not department_id and dept_name:
+                    errors.append(f"Hàng {index+2}: Phòng ban '{row['department']}' không tồn tại")
+                    continue
+                
+                # Tạo user
+                user_data = UserCreate(
+                    username=str(row['username']).strip(),
+                    email=str(row['email']).strip(),
+                    password=str(row['password']).strip(),
+                    full_name=str(row['full_name']).strip(),
+                    role_id=2,  # Default to user
+                    department_id=department_id
+                )
+                
+                # Gọi hàm tạo user
+                result = create_new_user(user_data)
+                created_users.append({
+                    "username": user_data.username,
+                    "email": user_data.email,
+                    "full_name": user_data.full_name,
+                    "department": row['department']
+                })
+                
+            except Exception as e:
+                errors.append(f"Hàng {index+2}: {str(e)}")
+        
+        return {
+            "message": f"Tạo thành công {len(created_users)} nhân viên",
+            "created_users": created_users,
+            "errors": errors
+        }
+        
+    except Exception as e:
+        print(f"Error in bulk upload: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))

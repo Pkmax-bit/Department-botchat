@@ -1,8 +1,15 @@
 # routers/departments.py
 from fastapi import APIRouter, HTTPException, Depends
-from supabase_client import supabase
-from models import DepartmentCreate, DepartmentUpdate, DepartmentMemberCreate
-from dependencies import get_current_admin_user
+import supabase_client
+import models
+import dependencies
+
+# Import the specific objects we need
+supabase = supabase_client.supabase
+DepartmentCreate = models.DepartmentCreate
+DepartmentUpdate = models.DepartmentUpdate
+DepartmentMemberCreate = models.DepartmentMemberCreate
+get_current_admin_user = dependencies.get_current_admin_user
 
 router = APIRouter(
     prefix="/departments",
