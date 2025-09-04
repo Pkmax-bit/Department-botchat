@@ -1,10 +1,7 @@
 # dependencies.py
 from fastapi import HTTPException, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-import supabase_client
-
-# Import the supabase client
-supabase = supabase_client.supabase
+from .supabase_client import supabase
 
 security = HTTPBearer()
 
